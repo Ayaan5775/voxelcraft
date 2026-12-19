@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Voxelcraft</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;background:#87b7e8;font-family:"Segoe UI",system-ui,sans-serif;color:#fff;user-select:none}
+  #gl{display:block;width:100%;height:100%}
+  #cross{position:fixed;left:50%;top:50%;width:22px;height:22px;margin:-11px 0 0 -11px;pointer-events:none;opacity:0;transition:opacity .2s}
+  #cross:before,#cross:after{content:"";position:absolute;background:rgba(255,255,255,.85);box-shadow:0 0 2px rgba(0,0,0,.6)}
+  #cross:before{left:10px;top:0;width:2px;height:22px}
+  #cross:after{left:0;top:10px;width:22px;height:2px}
+  body.playing #cross{opacity:1}
+  #hotbar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);display:flex;gap:4px;padding:4px;background:rgba(0,0,0,.38);border:1px solid rgba(255,255,255,.18);border-radius:6px;opacity:0;transition:opacity .2s}
+  body.playing #hotbar{opacity:1}
+  .slot{position:relative;width:50px;height:50px;border:2px solid rgba(255,255,255,.22);border-radius:4px;background:rgba(0,0,0,.3);display:flex;align-items:center;justify-content:center}
+  .slot.sel{border-color:#fff;box-shadow:0 0 12px rgba(255,255,255,.55)}
+  .slot canvas{width:40px;height:40px;image-rendering:pixelated}
+  .slot i{position:absolute;left:3px;top:1px;font-size:10px;font-style:normal;color:rgba(255,255,255,.7)}
+  #hint{position:fixed;left:50%;top:14px;transform:translateX(-50%);font-size:12px;letter-spacing:.08em;color:rgba(255,255,255,.8);background:rgba(0,0,0,.35);padding:5px 12px;border-radius:20px;opacity:0;transition:opacity .2s}
+  body.playing #hint{opacity:1}
+  #overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 35%,rgba(18,28,46,.82),rgba(4,8,16,.94));backdrop-filter:blur(3px);z-index:10}
+  #overlay.hide{display:none}
+  .card{width:min(620px,92vw);padding:28px 30px;background:rgba(12,20,34,.9);border:1px solid rgba(120,200,255,.35);border-radius:14px;box-shadow:0 0 40px rgba(60,150,255,.25);text-align:center}
+  h1{font-size:clamp(28px,6vw,46px);letter-spacing:.14em;font-weight:700;color:#dff0ff;text-shadow:0 0 16px rgba(90,170,255,.7)}
+  h1 em{font-style:normal;color:#7fd48a}
+  .tag{margin-top:6px;font-size:13px;color:#8fb2cf;letter-spacing:.06em}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 22px;margin:22px 0;text-align:left;font-size:13.5px;color:#c3dcf0}
+  .grid kbd{display:inline-block;min-width:26px;padding:2px 7px;margin-right:8px;border:1px solid rgba(120,200,255,.4);border-bottom-width:2px;border-radius:5px;background:rgba(60,120,190,.22);font-family:inherit;font-size:12px;color:#e8f5ff}
+  button{font-family:inherit;font-size:16px;letter-spacing:.14em;padding:13px 38px;border-radius:9px;border:1px solid #7fd48a;background:rgba(127,212,138,.14);color:#eafff0;cursor:pointer;transition:.15s}
+  button:hover{background:rgba(127,212,138,.3);box-shadow:0 0 22px rgba(127,212,138,.5)}
+  .small{margin-top:14px;font-size:11.5px;color:#6f8ba3}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="cross"></div>
+<div id="hint">ESC to release the mouse</div>
+<div id="hotbar"></div>
+
+<div id="overlay">
+  <div class="card">
+    <h1>VOXEL<em>CRAFT</em></h1>
+    <div class="tag">a tiny voxel sandbox — dig, build, wander</div>
+    <div class="grid">
+      <div><kbd>W A S D</kbd>walk</div>
+      <div><kbd>MOUSE</kbd>look around</div>
+      <div><kbd>SPACE</kbd>jump</div>
+      <div><kbd>SHIFT</kbd>sprint</div>
+      <div><kbd>LMB</kbd>break block</div>
+      <div><kbd>RMB</kbd>place block</div>
+      <div><kbd>1–6</kbd>pick block</div>
+      <div><kbd>ESC</kbd>release mouse</div>
+    </div>
+    <button id="playBtn">CLICK TO PLAY</button>
+    <div class="small">Original code and textures — not affiliated with Minecraft.</div>
+  </div>
+</div>
+
+<script>
+(function(){
+"use strict";
+
+// ------------------------------------------------------------------ constants
+const CS = 16;              // chunk size (x/z)
+const WH = 48;              // world height
+const R = 5;                // render distance in chunks
+const GRAVITY = 26;
+const JUMP = 8.6;
+const WALK = 5.2;
+const SPRINT = 8.2;
+const REACH = 6;
+
+const AIR=0, GRASS=1, DIRT=2, STONE=3, SAND=4, WOOD=5, LEAVES=6, WATER=7, ORE=8, PLANK=9, BEDROCK=10;
+
+// texture ids
+const T_GRASS_TOP=0, T_GRASS_SIDE=1, T_DIRT=2, T_STONE=3, T_SAND=4, T_WOOD_SIDE=5, T_WOOD_TOP=6,
+      T_LEAVES=7, T_WATER=8, T_ORE=9, T_PLANK=10, T_BEDROCK=11;
+
+// block definition: name, top/side/bottom texture, solid, transparent
+const BLOCKS = {
+  [GRASS]:  {name:"Grass",  top:T_GRASS_TOP, side:T_GRASS_SIDE, bot:T_DIRT,     solid:true,  alpha:false},
+  [DIRT]:   {name:"Dirt",   top:T_DIRT,      side:T_DIRT,       bot:T_DIRT,     solid:true,  alpha:false},
+  [STONE]:  {name:"Stone",  top:T_STONE,     side:T_STONE,      bot:T_STONE,    solid:true,  alpha:false},
+  [SAND]:   {name:"Sand",   top:T_SAND,      side:T_SAND,       bot:T_SAND,     solid:true,  alpha:false},
+  [WOOD]:   {name:"Wood",   top:T_WOOD_TOP,  side:T_WOOD_SIDE,  bot:T_WOOD_TOP, solid:true,  alpha:false},
+  [LEAVES]: {name:"Leaves", top:T_LEAVES,    side:T_LEAVES,     bot:T_LEAVES,   solid:true,  alpha:true},
+  [WATER]:  {name:"Water",  top:T_WATER,     side:T_WATER,      bot:T_WATER,    solid:false, alpha:true},
+  [ORE]:    {name:"Ore",    top:T_ORE,       side:T_ORE,        bot:T_ORE,      solid:true,  alpha:false},
+  [PLANK]:  {name:"Plank",  top:T_PLANK,     side:T_PLANK,      bot:T_PLANK,    solid:true,  alpha:false},
+  [BEDROCK]:{name:"Bedrock",top:T_BEDROCK,   side:T_BEDROCK,    bot:T_BEDROCK,  solid:true,  alpha:false}
+};
+
+// ------------------------------------------------------------------ noise
+function makeNoise(seed){
+  let s = seed >>> 0;
+  function rnd(){ s ^= s<<13; s>>>=0; s ^= s>>>17; s ^= s<<5; s>>>=0; return s/4294967296; }
+  const perm = new Uint8Array(512);
+  const p = new Uint8Array(256);
+  for(let i=0;i<256;i++) p[i]=i;
+  for(let i=255;i>0;i--){ const j=Math.floor(rnd()*(i+1)); const t=p[i]; p[i]=p[j]; p[j]=t; }
+  for(let i=0;i<512;i++) perm[i]=p[i&255];
+  const fade = t => t*t*t*(t*(t*6-15)+10);
+  function grad(h,x,y){
+    switch(h&3){ case 0: return x+y; case 1: return -x+y; case 2: return x-y; default: return -x-y; }
+  }
+  function perlin2(x,y){
+    const X=Math.floor(x)&255, Y=Math.floor(y)&255;
+    const xf=x-Math.floor(x), yf=y-Math.floor(y);
+    const u=fade(xf), v=fade(yf);
+    const aa=perm[perm[X]+Y], ab=perm[perm[X]+Y+1], ba=perm[perm[X+1]+Y], bb=perm[perm[X+1]+Y+1];
+    const x1=lerp(grad(aa,xf,yf), grad(ba,xf-1,yf), u);
+    const x2=lerp(grad(ab,xf,yf-1), grad(bb,xf-1,yf-1), u);
+    return lerp(x1,x2,v);
+  }
+  function perlin3(x,y,z){
+    const X=Math.floor(x)&255, Y=Math.floor(y)&255, Z=Math.floor(z)&255;
+    const xf=x-Math.floor(x), yf=y-Math.floor(y), zf=z-Math.floor(z);
+    const u=fade(xf), v=fade(yf), w=fade(zf);
+    const A=perm[X]+Y, B=perm[X+1]+Y;
+    const aa=perm[perm[A]+Z], ab=perm[perm[A]+Z+1], ba=perm[perm[B]+Z], bb=perm[perm[B]+Z+1];
+    const A2=perm[X]+Y+1, B2=perm[X+1]+Y+1;
+    const aa2=perm[perm[A2]+Z], ab2=perm[perm[A2]+Z+1], ba2=perm[perm[B2]+Z], bb2=perm[perm[B2]+Z+1];
+    function g3(h,x,y,z){ switch(h&7){case 0:return x+y;case 1:return -x+y;case 2:return x-y;case 3:return -x-y;case 4:return x+z;case 5:return -x+z;case 6:return x-z;default:return -x-z;} }
+    const x1=lerp(g3(aa,xf,yf,zf), g3(ba,xf-1,yf,zf), u);
+    const x2=lerp(g3(ab,xf,yf-1,zf), g3(bb,xf-1,yf-1,zf), u);
+    const y1=lerp(x1,x2,v);
+    const x3=lerp(g3(aa2,xf,yf,zf-1), g3(ba2,xf-1,yf,zf-1), u);
+    const x4=lerp(g3(ab2,xf,yf-1,zf-1), g3(bb2,xf-1,yf-1,zf-1), u);
+    const y2=lerp(x3,x4,v);
+    return lerp(y1,y2,w);
+  }
+  function lerp(a,b,t){ return a+(b-a)*t; }
+  return {perlin2, perlin3, rnd};
+}
+const N = makeNoise(1337);
+function fbm2(x,z,oct){
+  let v=0, a=1, f=1, norm=0;
+  for(let i=0;i<oct;i++){ v += N.perlin2(x*f, z*f)*a; norm+=a; a*=0.5; f*=2; }
+  return v/norm;
+}
+function fbm3(x,y,z,oct){
+  let v=0, a=1, f=1, norm=0;
+  for(let i=0;i<oct;i++){ v += N.perlin3(x*f, y*f, z*f)*a; norm+=a; a*=0.5; f*=2; }
+  return v/norm;
+}
+function hash2(x,z){ let h=x*374761393+z*668265263; h=(h^(h>>13))*1274126177; return ((h^(h>>16))>>>0)/4294967296; }
+
+// ------------------------------------------------------------------ textures
+const TEX = 16;                     // texture pixel size
+const atlas = document.createElement('canvas');
+atlas.width = TEX*16; atlas.height = TEX;
+const actx = atlas.getContext('2d');
+
+function texCanvas(draw){
+  const c = document.createElement('canvas'); c.width=TEX; c.height=TEX;
+  const g = c.getContext('2d'); draw(g, TEX); return c;
+}
+function px(g,x,y,c){ g.fillStyle=c; g.fillRect(x,y,1,1); }
+function noiseFill(g, base, spread, seed){
+  let s=seed>>>0;
+  for(let y=0;y<TEX;y++) for(let x=0;x<TEX;x++){
+    s ^= s<<13; s>>>=0; s ^= s>>>17; s ^= s<<5; s>>>=0;
+    const n = (s/4294967296)-0.5;
+    const v = Math.round(spread*n);
+    g.fillStyle = `rgb(${clamp255(base[0]+v)},${clamp255(base[1]+v)},${clamp255(base[2]+v)})`;
+    g.fillRect(x,y,1,1);
+  }
+}
+function clamp255(v){ return v<0?0:v>255?255:v; }
+
+const texList = [];
+function addTex(draw, seed){ const c = texCanvas(draw); texList.push(c); return texList.length-1; }
+
+// 0 grass top
+addTex((g)=>{
+  noiseFill(g,[74,140,62],22,11);
+  for(let i=0;i<40;i++){ const x=Math.floor(N.rnd()*16), y=Math.floor(N.rnd()*16); px(g,x,y, N.rnd()<0.5?'#4a9440':'#6aa84f'); }
+},1);
+// 1 grass side
+addTex((g)=>{
+  noiseFill(g,[124,92,58],20,21);
+  for(let x=0;x<16;x++){
+    const h = 3 + Math.floor(N.rnd()*3);
+    for(let y=0;y<h;y++) px(g,x,y, y===h-1 ? '#4a9440' : '#5aa84a');
+  }
+},2);
+// 2 dirt
+addTex((g)=>{ noiseFill(g,[124,92,58],22,31); for(let i=0;i<25;i++) px(g,Math.floor(N.rnd()*16),Math.floor(N.rnd()*16),'#8b6a45'); },3);
+// 3 stone
+addTex((g)=>{ noiseFill(g,[128,128,132],18,41); for(let i=0;i<18;i++){ const x=Math.floor(N.rnd()*15),y=Math.floor(N.rnd()*15); px(g,x,y,'#9a9a9e'); px(g,x+1,y,'#6e6e72'); } },4);
+// 4 sand
+addTex((g)=>{ noiseFill(g,[214,196,140],14,51); for(let i=0;i<14;i++) px(g,Math.floor(N.rnd()*16),Math.floor(N.rnd()*16),'#e2d49a'); },5);
+// 5 wood side
+addTex((g)=>{
+  noiseFill(g,[112,84,52],10,61);
+  for(let x=0;x<16;x+=4){ for(let y=0;y<16;y++){ px(g,x,y,'#6f5231'); } }
+  for(let i=0;i<8;i++){ const x=Math.floor(N.rnd()*16),y=Math.floor(N.rnd()*16); px(g,x,y,'#5d4327'); }
+},6);
+// 6 wood top
+addTex((g)=>{
+  noiseFill(g,[150,118,78],8,71);
+  for(let r=1;r<8;r++){ g.strokeStyle='rgba(90,68,40,.8)'; g.beginPath(); g.arc(8,8,r,0,6.283); g.stroke(); }
+  g.fillStyle='#5d4327'; g.fillRect(7,7,2,2);
+},7);
+// 7 leaves
+addTex((g)=>{
+  noiseFill(g,[46,110,44],30,81);
+  for(let i=0;i<70;i++){ const x=Math.floor(N.rnd()*16),y=Math.floor(N.rnd()*16); px(g,x,y, N.rnd()<0.5?'#2f7a2c':'#6fbf5a'); }
+},8);
+// 8 water
+addTex((g)=>{
+  noiseFill(g,[44,110,196],16,91);
+  for(let i=0;i<10;i++){ const y=Math.floor(N.rnd()*16), x=Math.floor(N.rnd()*12); px(g,x,y,'#7fc0ff'); px(g,x+1,y,'#7fc0ff'); px(g,x+2,y,'#7fc0ff'); }
+},9);
+// 9 ore
+addTex((g)=>{
+  noiseFill(g,[126,126,130],16,101);
+  for(let i=0;i<7;i++){
+    const x=Math.floor(N.rnd()*13)+1, y=Math.floor(N.rnd()*13)+1;
+    px(g,x,y,'#d9b34a'); px(g,x+1,y,'#f0d27a'); px(g,x,y+1,'#b8923a'); px(g,x+1,y+1,'#d9b34a');
+  }
+},10);
+// 10 plank
+addTex((g)=>{
+  noiseFill(g,[172,140,92],10,111);
+  for(let y=0;y<16;y+=4){ for(let x=0;x<16;x++) px(g,x,y,'#8a6a3f'); }
+  for(let y=4;y<16;y+=4){ const x=(y*3)%16; for(let k=0;k<16;k++) px(g,(x+k)%16,y+k%1,'#a07a48'); }
+},11);
+// 11 bedrock
+addTex((g)=>{ noiseFill(g,[58,58,62],26,121); for(let i=0;i<30;i++) px(g,Math.floor(N.rnd()*16),Math.floor(N.rnd()*16),'#2a2a2e'); },12);
+
+// blit atlas
+texList.forEach((c,i)=> actx.drawImage(c, i*TEX, 0));
+
+const ATLAS_COLS = 16;
+function texUV(t){ return [ t/ATLAS_COLS, (t%ATLAS_COLS)/ATLAS_COLS, 1/ATLAS_COLS, 1/ATLAS_COLS ]; }
+
+// ------------------------------------------------------------------ webgl
+const canvas = document.getElementById('gl');
+const gl = canvas.getContext('webgl', {antialias:false, alpha:false, preserveDrawingBuffer:false});
+if(!gl){ document.body.innerHTML = '<div style="padding:40px;font-size:18px">WebGL is not available in this browser.</div>'; return; }
+
+const VS = `
+attribute vec3 aPos;
+attribute vec3 aNorm;
+attribute vec2 aUV;
+attribute float aShade;
+uniform mat4 uProj;
+uniform mat4 uView;
+varying vec2 vUV;
+varying float vShade;
+varying float vDist;
+void main(){
+  vec4 p = uView * vec4(aPos, 1.0);
+  gl_Position = uProj * p;
+  vUV = aUV;
+  vShade = aShade;
+  vDist = length(p.xyz);
+}`;
+const FS = `
+precision mediump float;
+uniform sampler2D uTex;
+uniform vec3 uFog;
+uniform float uFogNear;
+uniform float uFogFar;
+uniform float uDay;
+varying vec2 vUV;
+varying float vShade;
+varying float vDist;
+void main(){
+  vec4 c = texture2D(uTex, vUV);
+  vec3 col = c.rgb * vShade * uDay;
+  float f = clamp((vDist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
+  col = mix(col, uFog, f);
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+function shader(type, src){
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if(!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+if(!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+
+const A = {
+  pos: gl.getAttribLocation(prog,'aPos'),
+  norm: gl.getAttribLocation(prog,'aNorm'),
+  uv: gl.getAttribLocation(prog,'aUV'),
+  shade: gl.getAttribLocation(prog,'aShade')
+};
+const U = {
+  proj: gl.getUniformLocation(prog,'uProj'),
+  view: gl.getUniformLocation(prog,'uView'),
+  tex: gl.getUniformLocation(prog,'uTex'),
+  fog: gl.getUniformLocation(prog,'uFog'),
+  fogNear: gl.getUniformLocation(prog,'uFogNear'),
+  fogFar: gl.getUniformLocation(prog,'uFogFar'),
+  day: gl.getUniformLocation(prog,'uDay')
+};
+
+// texture upload
+const glTex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, glTex);
+gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+gl.uniform1i(U.tex, 0);
+
+gl.enable(gl.DEPTH_TEST);
+gl.enable(gl.CULL_FACE);
+gl.cullFace(gl.BACK);
+gl.clearColor(0.53,0.72,0.91,1);
+
+// ------------------------------------------------------------------ math
+function mat4(){ return new Float32Array(16); }
+function perspective(out, fovy, aspect, near, far){
+  const f = 1/Math.tan(fovy/2);
+  out[0]=f/aspect; out[1]=0; out[2]=0; out[3]=0;
+  out[4]=0; out[5]=f; out[6]=0; out[7]=0;
+  out[8]=0; out[9]=0; out[10]=(far+near)/(near-far); out[11]=-1;
+  out[12]=0; out[13]=0; out[14]=(2*far*near)/(near-far); out[15]=0;
+  return out;
+}
+function lookAt(out, eye, center, up){
+  let zx=eye[0]-center[0], zy=eye[1]-center[1], zz=eye[2]-center[2];
+  let zl=Math.hypot(zx,zy,zz)||1; zx/=zl; zy/=zl; zz/=zl;
+  let xx=up[1]*zz-up[2]*zy, xy=up[2]*zx-up[0]*zz, xz=up[0]*zy-up[1]*zx;
+  let xl=Math.hypot(xx,xy,xz)||1; xx/=xl; xy/=xl; xz/=xl;
+  let yx=zy*xz-zz*xy, yy=zz*xx-zx*xz, yz=zx*xy-zy*xx;
+  out[0]=xx; out[1]=yx; out[2]=zx; out[3]=0;
+  out[4]=xy; out[5]=yy; out[6]=zy; out[7]=0;
+  out[8]=xz; out[9]=yz; out[10]=zz; out[11]=0;
+  out[12]=-(xx*eye[0]+xy*eye[1]+xz*eye[2]);
+  out[13]=-(yx*eye[0]+yy*eye[1]+yz*eye[2]);
+  out[14]=-(zx*eye[0]+zy*eye[1]+zz*eye[2]);
+  out[15]=1;
+  return out;
+}
+
+// ------------------------------------------------------------------ world data
+const chunks = new Map();
+function key(cx,cz){ return cx+','+cz; }
+function chunkAt(cx,cz){ return chunks.get(key(cx,cz)); }
+function idx(x,y,z){ return (y*CS + z)*CS + x; }
+
+function heightAt(wx,wz){
+  const base = fbm2(wx*0.0045, wz*0.0045, 4);
+  const hills = fbm2(wx*0.013, wz*0.013, 3)*0.45;
+  const h = 18 + base*15 + hills*7;
+  return Math.max(4, Math.min(WH-10, Math.round(h)));
+}
+
+function generateChunk(cx,cz){
+  const data = new Uint8Array(CS*WH*CS);
+  const heightMap = new Uint8Array(CS*CS);
+  for(let z=0;z<CS;z++) for(let x=0;x<CS;x++){
+    const wx = cx*CS+x, wz = cz*CS+z;
+    const h = heightAt(wx,wz);
+    heightMap[z*CS+x] = h;
+    const sandLine = 15;
+    for(let y=0;y<=h;y++){
+      let b;
+      if(y===0) b = BEDROCK;
+      else if(y===h) b = h<=sandLine ? SAND : GRASS;
+      else if(y>=h-3) b = h<=sandLine ? SAND : DIRT;
+      else b = STONE;
+      data[idx(x,y,z)] = b;
+    }
+    // water fill to sea level
+    for(let y=h+1;y<=sandLine;y++) data[idx(x,y,z)] = WATER;
+
+    // ores in stone
+    if(h>4){
+      for(let y=2;y<h-2;y++){
+        const o = fbm3(wx*0.09, y*0.09, wz*0.09, 2);
+        if(o > 0.33 && hash2(wx*31+y, wz*17+y) < 0.55) data[idx(x,y,z)] = ORE;
+      }
+    }
+  }
+  // trees: deterministic per column, only on grass
+  for(let z=0;z<CS;z++) for(let x=0;x<CS;x++){
+    const wx=cx*CS+x, wz=cz*CS+z;
+    const h = heightMap[z*CS+x];
+    if(h<=15) continue;
+    const r = hash2(wx*7919, wz*104729);
+    if(r > 0.014) continue;
+    // keep trees apart
+    if(hash2(Math.floor(wx/2)*131, Math.floor(wz/2)*577) > 0.09) continue;
+    const th = 4 + Math.floor(hash2(wx+3,wz+7)*3);
+    if(h+th+3 >= WH) continue;
+    for(let y=1;y<=th;y++) data[idx(x,h+y,z)] = WOOD;
+    const top = h+th;
+    for(let dy=-1;dy<=2;dy++){
+      const rad = dy<=0 ? 2 : (dy===1?2:1);
+      for(let dz=-rad;dz<=rad;dz++) for(let dx=-rad;dx<=rad;dx++){
+        const lx=x+dx, lz=z+dz, ly=top+dy;
+        if(lx<0||lx>=CS||lz<0||lz>=CS||ly<0||ly>=WH) continue;
+        if(Math.abs(dx)===rad && Math.abs(dz)===rad && hash2(wx+dx*7,wz+dz*11+dy) < 0.6) continue;
+        if(data[idx(lx,ly,lz)]===AIR) data[idx(lx,ly,lz)] = LEAVES;
+      }
+    }
+  }
+  const c = {cx, cz, data, heightMap, mesh:null, dirty:true, waterMesh:null, waterDirty:true};
+  chunks.set(key(cx,cz), c);
+  return c;
+}
+
+function getBlock(wx,wy,wz){
+  if(wy<0||wy>=WH) return AIR;
+  const cx = Math.floor(wx/CS), cz = Math.floor(wz/CS);
+  const c = chunkAt(cx,cz);
+  if(!c) return AIR;
+  return c.data[idx(wx-cx*CS, wy, wz-cz*CS)];
+}
+function setBlock(wx,wy,wz,b){
+  if(wy<0||wy>=WH) return;
+  const cx = Math.floor(wx/CS), cz = Math.floor(wz/CS);
+  const c = chunkAt(cx,cz);
+  if(!c) return;
+  c.data[idx(wx-cx*CS, wy, wz-cz*CS)] = b;
+  c.dirty = true;
+  // neighbour chunks if on border
+  const lx = wx-cx*CS, lz = wz-cz*CS;
+  if(lx===0) markDirty(cx-1,cz); if(lx===CS-1) markDirty(cx+1,cz);
+  if(lz===0) markDirty(cx,cz-1); if(lz===CS-1) markDirty(cx,cz+1);
+}
+function markDirty(cx,cz){ const c=chunkAt(cx,cz); if(c){ c.dirty=true; c.waterDirty=true; } }
+
+// ------------------------------------------------------------------ meshing
+const FACES = [
+  // +X
+  {n:[1,0,0], v:[[1,0,0],[1,1,0],[1,1,1],[1,0,1]], uv:[[0,0],[0,1],[1,1],[1,0]], shade:0.78},
+  // -X
+  {n:[-1,0,0], v:[[0,0,1],[0,1,1],[0,1,0],[0,0,0]], uv:[[0,0],[0,1],[1,1],[1,0]], shade:0.72},
+  // +Y (top)
+  {n:[0,1,0], v:[[0,1,1],[1,1,1],[1,1,0],[0,1,0]], uv:[[0,0],[1,0],[1,1],[0,1]], shade:1.0},
+  // -Y (bottom)
+  {n:[0,-1,0], v:[[0,0,0],[1,0,0],[1,0,1],[0,0,1]], uv:[[0,0],[1,0],[1,1],[0,1]], shade:0.55},
+  // +Z
+  {n:[0,0,1], v:[[1,0,1],[1,1,1],[0,1,1],[0,0,1]], uv:[[0,0],[0,1],[1,1],[1,0]], shade:0.86},
+  // -Z
+  {n:[0,0,-1], v:[[0,0,0],[0,1,0],[1,1,0],[1,0,0]], uv:[[0,0],[0,1],[1,1],[1,0]], shade:0.68}
+];
+
+function faceTex(def, fi){
+  if(fi===2) return def.top;
+  if(fi===3) return def.bot;
+  return def.side;
+}
+
+function buildMesh(c){
+  const verts = [];   // x,y,z, nx,ny,nz, u,v, shade
+  const waterVerts = [];
+  const baseX = c.cx*CS, baseZ = c.cz*CS;
+  for(let y=0;y<WH;y++) for(let z=0;z<CS;z++) for(let x=0;x<CS;x++){
+    const b = c.data[idx(x,y,z)];
+    if(b===AIR) continue;
+    const def = BLOCKS[b];
+    if(!def) continue;
+    const wx = baseX+x, wy = y, wz = baseZ+z;
+    const isWater = (b===WATER);
+    const target = isWater ? waterVerts : verts;
+    for(let fi=0; fi<6; fi++){
+      const f = FACES[fi];
+      const nx = wx+f.n[0], ny = wy+f.n[1], nz = wz+f.n[2];
+      const nb = getBlock(nx,ny,nz);
+      const ndef = BLOCKS[nb];
+      // cull: neighbour solid and opaque
+      if(ndef && ndef.solid && !ndef.alpha) continue;
+      if(isWater && nb===WATER) continue;
+      if(!isWater && nb===WATER && ndef.alpha) { /* draw face against water */ }
+      const t = faceTex(def, fi);
+      const u0 = t/ATLAS_COLS, v0 = 0, uw = 1/ATLAS_COLS, uh = 1;
+      const sh = f.shade;
+      for(let k=0;k<4;k++){
+        const vv = f.v[k], uvv = f.uv[k];
+        target.push(
+          wx+vv[0], wy+vv[1], wz+vv[2],
+          f.n[0], f.n[1], f.n[2],
+          u0 + uvv[0]*uw, v0 + uvv[1]*uh,
+          sh
+        );
+      }
+    }
+  }
+  function upload(arr){
+    if(arr.length===0) return null;
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW);
+    return {buf, count: arr.length/9};
+  }
+  if(c.mesh) gl.deleteBuffer(c.mesh.buf);
+  if(c.waterMesh) gl.deleteBuffer(c.waterMesh.buf);
+  c.mesh = upload(verts);
+  c.waterMesh = upload(waterVerts);
+  c.dirty = false; c.waterDirty = false;
+}
+
+// ------------------------------------------------------------------ player
+const player = {
+  x: 8, y: 30, z: 8,
+  vx: 0, vy: 0, vz: 0,
+  yaw: 0, pitch: 0,
+  onGround: false,
+  inWater: false,
+  w: 0.6, h: 1.8, eye: 1.62
+};
+const keys = Object.create(null);
+
+let pointerLocked = false;
+const overlay = document.getElementById('overlay');
+const cross = document.getElementById('cross');
+const hotbar = document.getElementById('hotbar');
+
+let selected = 0;
+const HOTBAR = [GRASS, DIRT, STONE, SAND, WOOD, PLANK];
+
+function buildHotbar(){
+  hotbar.innerHTML = '';
+  HOTBAR.forEach((b,i)=>{
+    const slot = document.createElement('div');
+    slot.className = 'slot' + (i===selected?' sel':'');
+    const c = document.createElement('canvas'); c.width=16; c.height=16;
+    const g = c.getContext('2d');
+    const t = BLOCKS[b].top;
+    g.imageSmoothingEnabled = false;
+    g.drawImage(texList[t], 0,0,16,16);
+    const i2 = document.createElement('i'); i2.textContent = (i+1);
+    slot.appendChild(c); slot.appendChild(i2);
+    hotbar.appendChild(slot);
+  });
+}
+
+function selectSlot(i){ selected = ((i%HOTBAR.length)+HOTBAR.length)%HOTBAR.length; buildHotbar(); }
+
+// ------------------------------------------------------------------ input
+document.addEventListener('keydown', e=>{
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if(k>='1' && k<='6'){ selectSlot(parseInt(k,10)-1); }
+  if(['w','a','s','d',' ','shift','arrowup','arrowdown','arrowleft','arrowright'].includes(k)) e.preventDefault();
+});
+document.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()] = false; });
+
+overlay.addEventListener('click', ()=>{ canvas.requestPointerLock(); });
+document.getElementById('playBtn').addEventListener('click', (e)=>{ e.stopPropagation(); canvas.requestPointerLock(); });
+
+document.addEventListener('pointerlockchange', ()=>{
+  pointerLocked = (document.pointerLockElement === canvas);
+  overlay.classList.toggle('hide', pointerLocked);
+  document.body.classList.toggle('playing', pointerLocked);
+  if(!pointerLocked){ for(const k in keys) keys[k]=false; }
+});
+
+document.addEventListener('mousemove', e=>{
+  if(!pointerLocked) return;
+  const s = 0.0024;
+  player.yaw -= e.movementX * s;
+  player.pitch -= e.movementY * s;
+  player.pitch = Math.max(-1.55, Math.min(1.55, player.pitch));
+});
+
+canvas.addEventListener('mousedown', e=>{
+  if(!pointerLocked) return;
+  if(e.button===0) breakBlock();
+  else if(e.button===2) placeBlock();
+});
+canvas.addEventListener('contextmenu', e=> e.preventDefault());
+
+// ------------------------------------------------------------------ raycast (DDA)
+function raycast(ox,oy,oz, dx,dy,dz, maxD){
+  let x = Math.floor(ox), y = Math.floor(oy), z = Math.floor(oz);
+  const stepX = dx>0?1:-1, stepY = dy>0?1:-1, stepZ = dz>0?1:-1;
+  const tDeltaX = Math.abs(1/dx), tDeltaY = Math.abs(1/dy), tDeltaZ = Math.abs(1/dz);
+  let tMaxX = ((dx>0 ? (x+1-ox) : (ox-x)) * tDeltaX) || Infinity;
+  let tMaxY = ((dy>0 ? (y+1-oy) : (oy-y)) * tDeltaY) || Infinity;
+  let tMaxZ = ((dz>0 ? (z+1-oz) : (oz-z)) * tDeltaZ) || Infinity;
+  let face = [0,0,0];
+  let t = 0;
+  for(let i=0;i<256;i++){
+    const b = getBlock(x,y,z);
+    if(b!==AIR && b!==WATER){
+      return {hit:true, x, y, z, face, dist:t};
+    }
+    if(tMaxX < tMaxY && tMaxX < tMaxZ){ t=tMaxX; tMaxX+=tDeltaX; x+=stepX; face=[-stepX,0,0]; }
+    else if(tMaxY < tMaxZ){ t=tMaxY; tMaxY+=tDeltaY; y+=stepY; face=[0,-stepY,0]; }
+    else { t=tMaxZ; tMaxZ+=tDeltaZ; z+=stepZ; face=[0,0,-stepZ]; }
+    if(t > maxD) break;
+  }
+  return {hit:false};
+}
+
+function lookDir(){
+  const cp = Math.cos(player.pitch);
+  return [ -Math.sin(player.yaw)*cp, Math.sin(player.pitch), -Math.cos(player.yaw)*cp ];
+}
+
+function breakBlock(){
+  const d = lookDir();
+  const eye = [player.x, player.y + player.eye, player.z];
+  const r = raycast(eye[0],eye[1],eye[2], d[0],d[1],d[2], REACH);
+  if(!r.hit) return;
+  if(r.y===0) return; // bedrock
+  setBlock(r.x, r.y, r.z, AIR);
+}
+
+function placeBlock(){
+  const d = lookDir();
+  const eye = [player.x, player.y + player.eye, player.z];
+  const r = raycast(eye[0],eye[1],eye[2], d[0],d[1],d[2], REACH);
+  if(!r.hit) return;
+  const nx = r.x + r.face[0], ny = r.y + r.face[1], nz = r.z + r.face[2];
+  if(ny<1 || ny>=WH) return;
+  // don't place inside the player
+  if(nx===Math.floor(player.x) && nz===Math.floor(player.z) && ny>=Math.floor(player.y) && ny<=Math.floor(player.y+1)) return;
+  if(getBlock(nx,ny,nz)!==AIR && getBlock(nx,ny,nz)!==WATER) return;
+  setBlock(nx, ny, nz, HOTBAR[selected]);
+}
+
+// ------------------------------------------------------------------ physics
+function solidAt(x,y,z){
+  const b = getBlock(Math.floor(x), Math.floor(y), Math.floor(z));
+  if(b===AIR || b===WATER) return false;
+  const d = BLOCKS[b];
+  return d ? d.solid : false;
+}
+
+function moveAndCollide(dt){
+  const hw = player.w/2;
+  // horizontal move X then Z, with axis-separated collision
+  let nx = player.x + player.vx*dt;
+  if(!collides(nx, player.y, player.z)) player.x = nx;
+  else { // try step-up 1 block
+    if(player.onGround && !collides(nx, player.y+1.01, player.z)){ player.x = nx; player.y += 1.01; }
+    else player.vx = 0;
+  }
+  let nz = player.z + player.vz*dt;
+  if(!collides(player.x, player.y, nz)) player.z = nz;
+  else {
+    if(player.onGround && !collides(player.x, player.y+1.01, nz)){ player.z = nz; player.y += 1.01; }
+    else player.vz = 0;
+  }
+  // vertical
+  let ny = player.y + player.vy*dt;
+  if(!collides(player.x, ny, player.z)){ player.y = ny; player.onGround = false; }
+  else {
+    if(player.vy < 0){ // landing
+      player.y = Math.floor(ny) + 1.0;
+      player.onGround = true;
+    } else {
+      player.y = ny;
+    }
+    player.vy = 0;
+  }
+}
+
+function collides(px, py, pz){
+  const hw = player.w/2;
+  const x0 = Math.floor(px-hw), x1 = Math.floor(px+hw);
+  const y0 = Math.floor(py+0.001), y1 = Math.floor(py+player.h-0.001);
+  const z0 = Math.floor(pz-hw), z1 = Math.floor(pz+hw);
+  for(let y=y0;y<=y1;y++) for(let z=z0;z<=z1;z++) for(let x=x0;x<=x1;x++){
+    const b = getBlock(x,y,z);
+    if(b!==AIR && b!==WATER && BLOCKS[b] && BLOCKS[b].solid) return true;
+  }
+  return false;
+}
+
+function inWaterAt(px,py,pz){
+  const b = getBlock(Math.floor(px), Math.floor(py), Math.floor(pz));
+  return b===WATER;
+}
+
+function updatePlayer(dt){
+  const forward = (keys['w']?1:0) - (keys['s']?1:0);
+  const strafe = (keys['d']?1:0) - (keys['a']?1:0);
+  const sprint = !!keys['shift'];
+  const speed = sprint ? SPRINT : WALK;
+
+  // movement basis
+  const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
+  const rx = Math.cos(player.yaw), rz = -Math.sin(player.yaw);
+
+  let mx = fx*forward + rx*strafe;
+  let mz = fz*forward + rz*strafe;
+  const ml = Math.hypot(mx,mz);
+  if(ml>0){ mx/=ml; mz/=ml; }
+
+  // water check
+  const feetWater = inWaterAt(player.x, player.y+0.4, player.z);
+  const headWater = inWaterAt(player.x, player.y+player.eye, player.z);
+  player.inWater = feetWater;
+
+  const accel = player.onGround ? 60 : 14;
+  const targetVx = mx*speed, targetVz = mz*speed;
+  if(player.onGround || feetWater){
+    player.vx += (targetVx - player.vx) * Math.min(1, accel*dt/ (sprint?1.6:1.2));
+    player.vz += (targetVz - player.vz) * Math.min(1, accel*dt/ (sprint?1.6:1.2));
+  } else {
+    player.vx += (targetVx - player.vx) * Math.min(1, 6*dt);
+    player.vz += (targetVz - player.vz) * Math.min(1, 6*dt);
+  }
+  if(ml===0 && player.onGround){
+    player.vx *= Math.pow(0.001, dt);
+    player.vz *= Math.pow(0.001, dt);
+  }
+
+  // gravity
+  if(feetWater){
+    player.vy += (keys[' '] ? 14 : -4) * dt;   // swim up with space
+    player.vy = Math.max(-3, Math.min(4, player.vy));
+  } else {
+    player.vy -= GRAVITY*dt;
+  }
+
+  // jump
+  if(keys[' '] && player.onGround && !feetWater){
+    player.vy = JUMP;
+    player.onGround = false;
+  }
+  if(keys[' '] && feetWater){
+    player.vy = 4;
+  }
+
+  moveAndCollide(dt);
+
+  // clamp to world floor
+  if(player.y < 1){ player.y = 1; player.vy = 0; }
+
+  // sprint fov
+  const targetFov = sprint && ml>0 ? 78 : 70;
+  fov += (targetFov - fov) * Math.min(1, dt*8);
+}
+
+// ------------------------------------------------------------------ chunk streaming
+let pcx = 0, pcz = 0;
+function streamChunks(){
+  const cx = Math.floor(player.x/CS), cz = Math.floor(player.z/CS);
+  if(cx===pcx && cz===pcz && chunks.size>0) return;
+  pcx = cx; pcz = cz;
+  // generate needed
+  for(let dz=-R; dz<=R; dz++) for(let dx=-R; dx<=R; dx++){
+    const k = key(cx+dx, cz+dz);
+    if(!chunks.has(k)) generateChunk(cx+dx, cz+dz);
+  }
+  // remove far
+  for(const [k,c] of chunks){
+    if(Math.abs(c.cx-cx)>R+1 || Math.abs(c.cz-cz)>R+1){
+      if(c.mesh) gl.deleteBuffer(c.mesh.buf);
+      if(c.waterMesh) gl.deleteBuffer(c.waterMesh.buf);
+      chunks.delete(k);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ render
+let fov = 70;
+const proj = mat4(), view = mat4();
+const SKY = [0.53, 0.72, 0.91];
+
+function resize(){
+  const dpr = Math.min(window.devicePixelRatio||1, 2);
+  canvas.width = Math.floor(innerWidth*dpr);
+  canvas.height = Math.floor(innerHeight*dpr);
+  canvas.style.width = innerWidth+'px';
+  canvas.style.height = innerHeight+'px';
+  gl.viewport(0,0,canvas.width,canvas.height);
+}
+addEventListener('resize', resize);
+resize();
+
+function render(){
+  gl.clearColor(SKY[0],SKY[1],SKY[2],1);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+
+  const aspect = canvas.width/canvas.height;
+  perspective(proj, fov*Math.PI/180, aspect, 0.1, 600);
+  const eye = [player.x, player.y+player.eye, player.z];
+  const d = lookDir();
+  lookAt(view, eye, [eye[0]+d[0], eye[1]+d[1], eye[2]+d[2]], [0,1,0]);
+
+  gl.uniformMatrix4fv(U.proj, false, proj);
+  gl.uniformMatrix4fv(U.view, false, view);
+  gl.uniform3fv(U.fog, SKY);
+  const fogFar = R*CS*0.95;
+  gl.uniform1f(U.fogNear, fogFar*0.45);
+  gl.uniform1f(U.fogFar, fogFar);
+  gl.uniform1f(U.day, 1.0);
+
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, glTex);
+
+  // draw opaque chunks
+  const visible = [];
+  for(const c of chunks.values()){
+    if(c.dirty) buildMesh(c);
+    const dx = c.cx - Math.floor(player.x/CS), dz = c.cz - Math.floor(player.z/CS);
+    if(Math.abs(dx)>R+1 || Math.abs(dz)>R+1) continue;
+    visible.push(c);
+  }
+  // sort near first
+  visible.sort((a,b)=>{
+    const da = Math.hypot(a.cx*CS+8-player.x, a.cz*CS+8-player.z);
+    const db = Math.hypot(b.cx*CS+8-player.x, b.cz*CS+8-player.z);
+    return da-db;
+  });
+
+  gl.enable(gl.CULL_FACE);
+  gl.depthMask(true);
+  gl.disable(gl.BLEND);
+  for(const c of visible){
+    if(c.mesh) drawMesh(c.mesh);
+  }
+
+  // water: blend, no cull
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.disable(gl.CULL_FACE);
+  gl.depthMask(false);
+  for(const c of visible){
+    if(c.waterMesh) drawMesh(c.waterMesh);
+  }
+  gl.depthMask(true);
+  gl.enable(gl.CULL_FACE);
+  gl.disable(gl.BLEND);
+
+  // block outline
+  drawOutline();
+}
+
+function drawMesh(m){
+  gl.bindBuffer(gl.ARRAY_BUFFER, m.buf);
+  const stride = 9*4;
+  gl.enableVertexAttribArray(A.pos);
+  gl.vertexAttribPointer(A.pos, 3, gl.FLOAT, false, stride, 0);
+  gl.enableVertexAttribArray(A.norm);
+  gl.vertexAttribPointer(A.norm, 3, gl.FLOAT, false, stride, 3*4);
+  gl.enableVertexAttribArray(A.uv);
+  gl.vertexAttribPointer(A.uv, 2, gl.FLOAT, false, stride, 6*4);
+  gl.enableVertexAttribArray(A.shade);
+  gl.vertexAttribPointer(A.shade, 1, gl.FLOAT, false, stride, 8*4);
+  gl.drawArrays(gl.TRIANGLES, 0, m.count);
+}
+
+let outlineBuf = null;
+function drawOutline(){
+  const d = lookDir();
+  const eye = [player.x, player.y+player.eye, player.z];
+  const r = raycast(eye[0],eye[1],eye[2], d[0],d[1],d[2], REACH);
+  if(!r.hit) return;
+  const e = 0.002;
+  const x0=r.x-e, y0=r.y-e, z0=r.z-e, x1=r.x+1+e, y1=r.y+1+e, z1=r.z+1+e;
+  const v = [];
+  const seg = (a,b)=>{ v.push(a[0],a[1],a[2], 0,0,0, 0,0, 1.0, b[0],b[1],b[2], 0,0,0, 0,0, 1.0); };
+  const P = (x,y,z)=>[x,y,z];
+  // 12 edges
+  seg(P(x0,y0,z0),P(x1,y0,z0)); seg(P(x1,y0,z0),P(x1,y0,z1)); seg(P(x1,y0,z1),P(x0,y0,z1)); seg(P(x0,y0,z1),P(x0,y0,z0));
+  seg(P(x0,y1,z0),P(x1,y1,z0)); seg(P(x1,y1,z0),P(x1,y1,z1)); seg(P(x1,y1,z1),P(x0,y1,z1)); seg(P(x0,y1,z1),P(x0,y1,z0));
+  seg(P(x0,y0,z0),P(x0,y1,z0)); seg(P(x1,y0,z0),P(x1,y1,z0)); seg(P(x1,y0,z1),P(x1,y1,z1)); seg(P(x0,y0,z1),P(x0,y1,z1));
+
+  // use a simple solid-color shader path: reuse main shader with a white texture sample
+  // easier: draw with GL_LINES using main program and shade=1, uv pointing at a bright texel
+  gl.disable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.uniform1f(U.day, 1.0);
+  // dark outline: set fog far so it doesn't fade
+  gl.uniform1f(U.fogNear, 10000); gl.uniform1f(U.fogFar, 20000);
+  if(!outlineBuf){ outlineBuf = gl.createBuffer(); }
+  gl.bindBuffer(gl.ARRAY_BUFFER, outlineBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
+  const stride = 9*4;
+  gl.enableVertexAttribArray(A.pos); gl.vertexAttribPointer(A.pos,3,gl.FLOAT,false,stride,0);
+  gl.enableVertexAttribArray(A.norm); gl.vertexAttribPointer(A.norm,3,gl.FLOAT,false,stride,3*4);
+  gl.enableVertexAttribArray(A.uv); gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,stride,6*4);
+  gl.enableVertexAttribArray(A.shade); gl.vertexAttribPointer(A.shade,1,gl.FLOAT,false,stride,8*4);
+  gl.drawArrays(gl.LINES, 0, v.length/9);
+  gl.disable(gl.BLEND);
+  gl.enable(gl.DEPTH_TEST);
+  // restore fog
+  gl.uniform1f(U.fogNear, R*CS*0.95*0.45);
+  gl.uniform1f(U.fogFar, R*CS*0.95);
+}
+
+// ------------------------------------------------------------------ spawn
+function spawn(){
+  // find ground at 0,0
+  for(let y=WH-1;y>0;y--){
+    const b = getBlock(0,y,0);
+    if(b!==AIR && b!==WATER){ player.x=0.5; player.z=0.5; player.y=y+1.01; break; }
+  }
+  player.yaw = 0; player.pitch = -0.15;
+}
+
+// ------------------------------------------------------------------ loop
+let last = performance.now();
+let frameCount = 0;
+function loop(now){
+  let dt = (now-last)/1000; last = now;
+  if(dt>0.05) dt = 0.05;
+  frameCount++;
+  if(pointerLocked){
+    updatePlayer(dt);
+  } else {
+    // idle: still apply gravity so player doesn't float
+    updatePlayer(dt);
+  }
+  streamChunks();
+  render();
+  requestAnimationFrame(loop);
+}
+
+// boot
+buildHotbar();
+streamChunks();
+spawn();
+// prebuild meshes for visible area
+for(const c of chunks.values()) buildMesh(c);
+requestAnimationFrame(loop);
+
+// expose for verification
+window.__voxel = {player, chunks, getBlock, setBlock, raycast, HOTBAR, BLOCKS, breakBlock, placeBlock};
+})();
+</script>
+</body>
+</html>
